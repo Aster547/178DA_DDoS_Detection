@@ -270,6 +270,14 @@ function triageBadge(triage: Triage) {
   );
 }
 
+function medianConfClass(flow: FlowRecord, threshold: number): string {
+  return !flow.accepted || flow.confidence < threshold ? "text-amber-400" : "text-slate-300";
+}
+
+function formatMedianConf(flow: FlowRecord): string {
+  return `${(flow.confidence * 100).toFixed(1)}%`;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<"triage" | "dubious" | "health" | "drilldown">("triage");
   const [selectedFlow, setSelectedFlow] = useState<FlowRecord | null>(null);
@@ -584,8 +592,8 @@ export default function App() {
                           <td className="p-4">{triageBadge(flow.triage)}</td>
                           <td className="p-4 font-mono text-xs text-slate-300">{flow.model_class}</td>
                           <td className="p-4">
-                            <span className={flow.confidence < summary.calibrated_threshold ? "text-amber-400" : "text-slate-300"}>
-                              {flow.accepted ? `${(flow.confidence * 100).toFixed(1)}%` : "—"}
+                            <span className={medianConfClass(flow, summary.calibrated_threshold)}>
+                              {formatMedianConf(flow)}
                             </span>
                           </td>
                           <td className="p-4 text-slate-400 text-xs flex items-center">
@@ -638,6 +646,7 @@ export default function App() {
                       <th className="p-3">Arrival</th>
                       <th className="p-3">Flow ID</th>
                       <th className="p-3">Source → Dest</th>
+                      <th className="p-3">Median Conf.</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -651,6 +660,16 @@ export default function App() {
                         <td className="p-3 text-blue-400 font-mono text-xs">{f.flow_id}</td>
                         <td className="p-3 font-mono text-xs">
                           {f.source_ip} → {f.destination_ip}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={medianConfClass(
+                              f,
+                              summary?.calibrated_threshold ?? 0.8
+                            )}
+                          >
+                            {formatMedianConf(f)}
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -771,27 +790,29 @@ export default function App() {
                 </div>
                 <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
                   <h3 className="text-slate-400 text-sm mb-4">Epistemic uncertainty (T=30 ensemble)</h3>
-                  {selectedFlow.accepted ? (
-                    <>
-                      <div className="text-2xl font-bold">{(selectedFlow.confidence * 100).toFixed(1)}% <span className="text-sm font-normal text-slate-500">median</span></div>
-                      <div className="relative h-4 bg-slate-800 rounded-full mt-4 overflow-hidden">
-                        <div
-                          className="absolute h-full bg-blue-500/30 border-x border-blue-400"
-                          style={{
-                            left: `${selectedFlow.confRange[0] * 100}%`,
-                            width: `${(selectedFlow.confRange[1] - selectedFlow.confRange[0]) * 100}%`,
-                          }}
-                        />
-                        <div className="absolute h-full w-0.5 bg-white" style={{ left: `${selectedFlow.confidence * 100}%` }} />
-                        <div className="absolute h-full w-0.5 bg-red-500/50" style={{ left: `${thresholdPct}%` }} />
-                      </div>
-                      <p className="text-xs text-slate-500 mt-2">
-                        {(selectedFlow.confRange[0] * 100).toFixed(0)}% – {(selectedFlow.confRange[1] * 100).toFixed(0)}% credible interval
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-amber-400">Abstained — below λ* ({thresholdPct.toFixed(1)}%)</p>
+                  <div className={`text-2xl font-bold ${!selectedFlow.accepted ? "text-amber-400" : ""}`}>
+                    {(selectedFlow.confidence * 100).toFixed(1)}%{" "}
+                    <span className="text-sm font-normal text-slate-500">median</span>
+                  </div>
+                  {!selectedFlow.accepted && (
+                    <p className="text-xs text-amber-400/90 mt-1">
+                      Abstained — below λ* ({thresholdPct.toFixed(1)}%); median for selective class
+                    </p>
                   )}
+                  <div className="relative h-4 bg-slate-800 rounded-full mt-4 overflow-hidden">
+                    <div
+                      className="absolute h-full bg-blue-500/30 border-x border-blue-400"
+                      style={{
+                        left: `${selectedFlow.confRange[0] * 100}%`,
+                        width: `${(selectedFlow.confRange[1] - selectedFlow.confRange[0]) * 100}%`,
+                      }}
+                    />
+                    <div className="absolute h-full w-0.5 bg-white" style={{ left: `${selectedFlow.confidence * 100}%` }} />
+                    <div className="absolute h-full w-0.5 bg-red-500/50" style={{ left: `${thresholdPct}%` }} />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-2">
+                    {(selectedFlow.confRange[0] * 100).toFixed(0)}% – {(selectedFlow.confRange[1] * 100).toFixed(0)}% credible interval
+                  </p>
                 </div>
               </div>
 

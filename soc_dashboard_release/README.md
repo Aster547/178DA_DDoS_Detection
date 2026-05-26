@@ -33,7 +33,8 @@ python dashboard_server/server.py
 
 - Flow **arrival times**, **flow IDs**, and **IP addresses** are **synthetic** (simulated DDoS scenario).
 - The UI shows **model predictions only** (no ground-truth labels).
-- Database is produced by running Section 9 of the training notebook on the author's machine.
+- Database is produced by running Section 9 of the training notebook on the author's machine, or from the repo root: `python scripts/export_dashboard_from_artifacts.py`.
+- Abstained flows store **median confidence for the selective class** (the score compared to λ*), not zero.
 
 ## API endpoints
 
