@@ -1,0 +1,5 @@
+soc_dashboard_release/data/*.db
+node_modules/
+dist/
+*.tsbuildinfo
+__pycache__/
