@@ -19,6 +19,9 @@ export interface TimeseriesBucket {
   n_attack: number;
   n_benign: number;
   n_dubious: number;
+  attack_packets_rate: number;
+  benign_packets_rate: number;
+  dubious_packets_rate: number;
 }
 
 export interface TimeseriesAnalytics {

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
   BarChart2,
   ChevronLeft,
   ChevronRight,
@@ -45,13 +44,6 @@ const TRIAGE_COLORS: Record<Triage, string> = {
   dubious: "#f59e0b",
 };
 
-function dominantTriage(b: TimeseriesBucket): Triage {
-  const { n_attack, n_dubious, n_benign } = b;
-  if (n_attack >= n_dubious && n_attack >= n_benign) return "attack";
-  if (n_dubious >= n_benign) return "dubious";
-  return "benign";
-}
-
 function formatTsLabel(ts: number, bucketLabel: string): string {
   const d = new Date(ts);
   if (bucketLabel === "minute") {
@@ -61,6 +53,16 @@ function formatTsLabel(ts: number, bucketLabel: string): string {
     return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" });
   }
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+const HOUR_MS = 3_600_000;
+
+function formatHourTick(ts: number): string {
+  return new Date(ts).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 function TriagePieChart({ counts, total }: { counts: Record<Triage, number>; total: number }) {
@@ -124,7 +126,325 @@ function tsToX(ts: number, minTs: number, maxTs: number): number {
   return 20 + ((ts - minTs) / (maxTs - minTs)) * 960;
 }
 
-function TimeSeriesWithSlider({
+interface AxisLayout {
+  minTs: number;
+  maxTs: number;
+  bucketMs: number;
+  hourTicks: number[];
+  labelStride: number;
+  pageStartX: number | null;
+  pageEndX: number | null;
+}
+
+function HourlyAxis({
+  layout,
+  bucketLabel,
+}: {
+  layout: AxisLayout;
+  bucketLabel: string;
+}) {
+  return (
+    <div className="relative h-4 mt-1">
+      {layout.hourTicks
+        .filter((_, i) => i % layout.labelStride === 0)
+        .map((t) => {
+          const pct = ((t - layout.minTs) / (layout.maxTs - layout.minTs)) * 96 + 2;
+          return (
+            <span
+              key={`tick-${t}`}
+              className="absolute -translate-x-1/2 text-[9px] text-slate-500 font-mono"
+              style={{ left: `${pct}%`, top: 0 }}
+            >
+              {formatHourTick(t)}
+            </span>
+          );
+        })}
+      <span className="absolute right-0 top-0 text-[9px] text-slate-600 font-mono">
+        {bucketLabel}
+      </span>
+    </div>
+  );
+}
+
+function StackedAreaChart({
+  series,
+  layout,
+  hoverIdx,
+  setHoverIdx,
+}: {
+  series: TimeseriesAnalytics;
+  layout: AxisLayout;
+  hoverIdx: number | null;
+  setHoverIdx: (idx: number | null) => void;
+}) {
+  const { buckets } = series;
+  const maxStack = Math.max(
+    ...buckets.map(
+      (b) => b.benign_packets_rate + b.dubious_packets_rate + b.attack_packets_rate
+    ),
+    1
+  );
+
+  const x = (b: TimeseriesBucket) => tsToX(b.bucket_ts, layout.minTs, layout.maxTs);
+  const yFor = (v: number) => 180 - (v / maxStack) * 160;
+
+  const buildArea = (bottomKey: (b: TimeseriesBucket) => number, topKey: (b: TimeseriesBucket) => number) => {
+    const top = buckets.map((b) => `${x(b)},${yFor(topKey(b))}`).join(" ");
+    const bottom = [...buckets]
+      .reverse()
+      .map((b) => `${x(b)},${yFor(bottomKey(b))}`)
+      .join(" ");
+    return `${top} ${bottom}`;
+  };
+
+  const benignArea = buildArea(
+    () => 0,
+    (b) => b.benign_packets_rate
+  );
+  const dubiousArea = buildArea(
+    (b) => b.benign_packets_rate,
+    (b) => b.benign_packets_rate + b.dubious_packets_rate
+  );
+  const attackArea = buildArea(
+    (b) => b.benign_packets_rate + b.dubious_packets_rate,
+    (b) => b.benign_packets_rate + b.dubious_packets_rate + b.attack_packets_rate
+  );
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const svg = e.currentTarget;
+    const rect = svg.getBoundingClientRect();
+    const xPx = ((e.clientX - rect.left) / rect.width) * 1000;
+    const ts = layout.minTs + ((xPx - 20) / 960) * (layout.maxTs - layout.minTs);
+    let best = 0;
+    let bestDist = Infinity;
+    buckets.forEach((b, i) => {
+      const d = Math.abs(b.bucket_ts - ts);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    setHoverIdx(best);
+  };
+
+  const hoverBucket = hoverIdx != null ? buckets[hoverIdx] : null;
+  const hoverX = hoverBucket ? x(hoverBucket) : null;
+  const hoverTotal = hoverBucket
+    ? hoverBucket.benign_packets_rate +
+      hoverBucket.dubious_packets_rate +
+      hoverBucket.attack_packets_rate
+    : 0;
+
+  return (
+    <div className="relative w-full h-44 bg-slate-950/50 rounded border border-slate-800">
+      <svg
+        viewBox="0 0 1000 200"
+        preserveAspectRatio="none"
+        className="w-full h-full"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {layout.hourTicks.map((t, i) => (
+          <line
+            key={`grid-${i}`}
+            x1={tsToX(t, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(t, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(148,163,184,0.12)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {layout.pageStartX != null && layout.pageEndX != null && (
+          <>
+            <rect
+              x={layout.pageStartX}
+              y="0"
+              width={Math.max(layout.pageEndX - layout.pageStartX, 10)}
+              height="200"
+              fill="rgba(59, 130, 246, 0.12)"
+            />
+            <rect
+              x={layout.pageStartX}
+              y="0"
+              width={Math.max(layout.pageEndX - layout.pageStartX, 10)}
+              height="200"
+              fill="none"
+              stroke="rgba(59, 130, 246, 0.5)"
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+              strokeDasharray="4 4"
+            />
+          </>
+        )}
+        <polygon points={benignArea} fill={TRIAGE_COLORS.benign} opacity="0.55" />
+        <polygon points={dubiousArea} fill={TRIAGE_COLORS.dubious} opacity="0.75" />
+        <polygon points={attackArea} fill={TRIAGE_COLORS.attack} opacity="0.85" />
+        {hoverX != null && (
+          <line
+            x1={hoverX}
+            y1="0"
+            x2={hoverX}
+            y2="200"
+            stroke="rgba(226,232,240,0.7)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
+      {hoverBucket && (
+        <div
+          className="absolute top-2 px-2 py-1.5 text-[10px] bg-slate-950/95 border border-slate-700 rounded font-mono pointer-events-none"
+          style={{
+            left: `${Math.min(Math.max(((hoverBucket.bucket_ts - layout.minTs) / (layout.maxTs - layout.minTs)) * 100, 5), 80)}%`,
+            transform: "translateX(-50%)",
+          }}
+        >
+          <div className="text-slate-300 mb-0.5">{formatHourTick(hoverBucket.bucket_ts)}</div>
+          <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.attack }}>
+            <span>Attack</span><span>{hoverBucket.attack_packets_rate.toFixed(0)}</span>
+          </div>
+          <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.dubious }}>
+            <span>Dubious</span><span>{hoverBucket.dubious_packets_rate.toFixed(0)}</span>
+          </div>
+          <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.benign }}>
+            <span>Benign</span><span>{hoverBucket.benign_packets_rate.toFixed(0)}</span>
+          </div>
+          <div className="flex justify-between gap-3 text-slate-400 mt-1 pt-1 border-t border-slate-800">
+            <span>Total pkts/s</span><span>{hoverTotal.toFixed(0)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StackedBarChart({
+  series,
+  layout,
+  hoverIdx,
+  setHoverIdx,
+}: {
+  series: TimeseriesAnalytics;
+  layout: AxisLayout;
+  hoverIdx: number | null;
+  setHoverIdx: (idx: number | null) => void;
+}) {
+  const { buckets } = series;
+  const maxStack = Math.max(...buckets.map((b) => b.n_attack + b.n_dubious), 1);
+
+  const yFor = (v: number) => 180 - (v / maxStack) * 160;
+  const barHalfWidth = Math.max(
+    ((layout.bucketMs / (layout.maxTs - layout.minTs)) * 960) / 2 - 1,
+    4
+  );
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPx = ((e.clientX - rect.left) / rect.width) * 1000;
+    const ts = layout.minTs + ((xPx - 20) / 960) * (layout.maxTs - layout.minTs);
+    let best = 0;
+    let bestDist = Infinity;
+    buckets.forEach((b, i) => {
+      const d = Math.abs(b.bucket_ts - ts);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    setHoverIdx(best);
+  };
+
+  return (
+    <div className="relative w-full h-32 bg-slate-950/50 rounded border border-slate-800">
+      <svg
+        viewBox="0 0 1000 200"
+        preserveAspectRatio="none"
+        className="w-full h-full"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {layout.hourTicks.map((t, i) => (
+          <line
+            key={`grid-${i}`}
+            x1={tsToX(t, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(t, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(148,163,184,0.12)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {layout.pageStartX != null && layout.pageEndX != null && (
+          <rect
+            x={layout.pageStartX}
+            y="0"
+            width={Math.max(layout.pageEndX - layout.pageStartX, 10)}
+            height="200"
+            fill="rgba(59, 130, 246, 0.08)"
+          />
+        )}
+        {buckets.map((b, i) => {
+          const cx = tsToX(b.bucket_ts, layout.minTs, layout.maxTs);
+          const totalH = 180 - yFor(b.n_attack + b.n_dubious);
+          const attackH = 180 - yFor(b.n_attack);
+          const dubiousH = totalH - attackH;
+          const baseY = 180;
+          const isHover = i === hoverIdx;
+          return (
+            <g key={`bar-${i}`} opacity={hoverIdx == null || isHover ? 1 : 0.55}>
+              <rect
+                x={cx - barHalfWidth}
+                y={baseY - dubiousH}
+                width={barHalfWidth * 2}
+                height={Math.max(dubiousH, 0)}
+                fill={TRIAGE_COLORS.dubious}
+              />
+              <rect
+                x={cx - barHalfWidth}
+                y={baseY - dubiousH - attackH}
+                width={barHalfWidth * 2}
+                height={Math.max(attackH, 0)}
+                fill={TRIAGE_COLORS.attack}
+              />
+            </g>
+          );
+        })}
+        {hoverIdx != null && buckets[hoverIdx] && (
+          <line
+            x1={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(226,232,240,0.7)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
+      {hoverIdx != null && buckets[hoverIdx] && (
+        <div
+          className="absolute top-1 px-2 py-1 text-[10px] bg-slate-950/95 border border-slate-700 rounded font-mono pointer-events-none"
+          style={{
+            left: `${Math.min(Math.max(((buckets[hoverIdx].bucket_ts - layout.minTs) / (layout.maxTs - layout.minTs)) * 100, 5), 80)}%`,
+            transform: "translateX(-50%)",
+          }}
+        >
+          <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.attack }}>
+            <span>Attack</span><span>{buckets[hoverIdx].n_attack.toLocaleString()}</span>
+          </div>
+          <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.dubious }}>
+            <span>Dubious</span><span>{buckets[hoverIdx].n_dubious.toLocaleString()}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StoryTimeSeries({
   series,
   currentPage,
   totalPages,
@@ -139,97 +459,60 @@ function TimeSeriesWithSlider({
   pageMaxTs: number | null;
   onPageChange: (page: number) => void;
 }) {
-  const { buckets, min_ts, max_ts, bucket_label } = series;
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const { buckets, min_ts, max_ts, bucket_label, bucket_ms } = series;
   if (!buckets.length || min_ts == null || max_ts == null) {
     return <div className="text-slate-500 text-sm">No time-series data available.</div>;
   }
 
-  const maxRate = Math.max(...buckets.map((b) => b.mean_packets_rate), 1);
-  const points = buckets.map((b) => {
-    const triage = dominantTriage(b);
-    return {
-      ...b,
-      triage,
-      x: tsToX(b.bucket_ts, min_ts, max_ts),
-      y: 180 - (b.mean_packets_rate / maxRate) * 160,
-      color: TRIAGE_COLORS[triage],
-    };
-  });
+  const hourTicks: number[] = [];
+  const firstHour = Math.ceil(min_ts / HOUR_MS) * HOUR_MS;
+  for (let t = firstHour; t <= max_ts; t += HOUR_MS) {
+    hourTicks.push(t);
+  }
+  const labelStride = hourTicks.length > 16 ? Math.ceil(hourTicks.length / 12) : 1;
 
-  let startX = 20;
-  let endX = 980;
+  let pageStartX: number | null = null;
+  let pageEndX: number | null = null;
   if (pageMinTs != null && pageMaxTs != null) {
-    startX = tsToX(pageMinTs, min_ts, max_ts);
-    endX = tsToX(pageMaxTs, min_ts, max_ts);
-    if (endX < startX) [startX, endX] = [endX, startX];
+    pageStartX = tsToX(pageMinTs, min_ts, max_ts);
+    pageEndX = tsToX(pageMaxTs, min_ts, max_ts);
+    if (pageEndX < pageStartX) [pageStartX, pageEndX] = [pageEndX, pageStartX];
   }
 
-  const firstLabel = formatTsLabel(buckets[0].bucket_ts, bucket_label);
-  const lastLabel = formatTsLabel(buckets[buckets.length - 1].bucket_ts, bucket_label);
+  const layout: AxisLayout = {
+    minTs: min_ts,
+    maxTs: max_ts,
+    bucketMs: bucket_ms,
+    hourTicks,
+    labelStride,
+    pageStartX,
+    pageEndX,
+  };
 
   return (
-    <div className="w-full flex flex-col justify-between h-full">
-      <div className="relative w-full flex-1 min-h-[7rem] bg-slate-950/50 rounded border border-slate-800">
-        <svg viewBox="0 0 1000 200" preserveAspectRatio="none" className="w-full h-full">
-          {pageMinTs != null && pageMaxTs != null && (
-            <>
-              <rect
-                x={startX}
-                y="0"
-                width={Math.max(endX - startX, 10)}
-                height="200"
-                fill="rgba(59, 130, 246, 0.15)"
-              />
-              <rect
-                x={startX}
-                y="0"
-                width={Math.max(endX - startX, 10)}
-                height="200"
-                fill="none"
-                stroke="rgba(59, 130, 246, 0.5)"
-                strokeWidth="2"
-                vectorEffect="non-scaling-stroke"
-                strokeDasharray="4 4"
-              />
-            </>
-          )}
-          {points.slice(1).map((p, i) => {
-            const prev = points[i];
-            return (
-              <line
-                key={`seg-${i}`}
-                x1={prev.x}
-                y1={prev.y}
-                x2={p.x}
-                y2={p.y}
-                stroke={p.color}
-                strokeWidth="2"
-                vectorEffect="non-scaling-stroke"
-              />
-            );
-          })}
-          {points.map((p, i) => (
-            <circle
-              key={i}
-              cx={p.x}
-              cy={p.y}
-              r="4"
-              fill={p.color}
-              stroke="#0f172a"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        </svg>
+    <div className="w-full flex flex-col gap-2">
+      <div className="text-[10px] uppercase tracking-wide text-slate-500 px-1">
+        Packets / sec by triage (stacked)
       </div>
-      <div className="flex justify-between text-[10px] text-slate-500 font-mono mt-1 px-1">
-        <span>{firstLabel}</span>
-        <span className="text-slate-600">
-          mean packets/s per {bucket_label} · dots by dominant triage
-        </span>
-        <span>{lastLabel}</span>
+      <StackedAreaChart
+        series={series}
+        layout={layout}
+        hoverIdx={hoverIdx}
+        setHoverIdx={setHoverIdx}
+      />
+      <div className="text-[10px] uppercase tracking-wide text-slate-500 px-1 mt-1">
+        Threat flow count: attack + dubious only
       </div>
-      <div className="flex justify-center gap-4 text-[10px] text-slate-500 mt-0.5">
+      <StackedBarChart
+        series={series}
+        layout={layout}
+        hoverIdx={hoverIdx}
+        setHoverIdx={setHoverIdx}
+      />
+      <HourlyAxis layout={layout} bucketLabel={bucket_label} />
+      <div className="flex justify-center gap-4 text-[10px] text-slate-500 mt-1">
         {(["attack", "dubious", "benign"] as Triage[]).map((t) => (
           <span key={t} className="flex items-center gap-1 capitalize">
             <span className="w-2 h-2 rounded-full" style={{ backgroundColor: TRIAGE_COLORS[t] }} />
@@ -441,7 +724,7 @@ export default function App() {
             }`}
           >
             <Activity size={18} />
-            <span>Live Triage Feed</span>
+            <span>DDoS Detection Report</span>
           </button>
           <button
             type="button"
@@ -484,7 +767,7 @@ export default function App() {
             {activeTab === "drilldown" && selectedFlow
               ? `Incident Drill-Down: ${selectedFlow.flow_id}`
               : activeTab === "triage"
-                ? "Operational Triage Feed"
+                ? "DDoS Detection Report"
                 : activeTab === "dubious"
                   ? "Manual Abstention Queue"
                   : "Model Health & Global SHAP"}
@@ -528,7 +811,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-6 min-h-[14rem]">
+              <div className="grid grid-cols-3 gap-6">
                 <div className="col-span-1 bg-slate-900 p-5 rounded-lg border border-slate-800 flex flex-col">
                   <h3 className="text-slate-400 text-sm font-medium mb-2">3-Class Operational Triage</h3>
                   <div className="flex-1">
@@ -539,16 +822,16 @@ export default function App() {
                     )}
                   </div>
                 </div>
-                <div className="col-span-2 bg-slate-900 p-5 rounded-lg border border-slate-800 flex flex-col min-h-[14rem]">
+                <div className="col-span-2 bg-slate-900 p-5 rounded-lg border border-slate-800 flex flex-col">
                   <h3 className="text-slate-400 text-sm font-medium mb-2">
-                    Packets rate over time
+                    24-hour traffic narrative
                     {timeseriesAnalytics?.bucket_label
                       ? ` (${timeseriesAnalytics.bucket_label} buckets, all flows)`
                       : ""}
                   </h3>
                   <div className="flex-1">
                     {timeseriesAnalytics ? (
-                      <TimeSeriesWithSlider
+                      <StoryTimeSeries
                         series={timeseriesAnalytics}
                         currentPage={currentPage}
                         totalPages={totalPages}
@@ -569,13 +852,10 @@ export default function App() {
                     <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                       <tr>
                         <th className="p-4 font-medium">Arrival Time</th>
-                        <th className="p-4 font-medium">Flow ID</th>
-                        <th className="p-4 font-medium">Source IP</th>
-                        <th className="p-4 font-medium">Destination IP</th>
+                        <th className="p-4 font-medium">Source → Destination</th>
                         <th className="p-4 font-medium">Operational Triage</th>
-                        <th className="p-4 font-medium">Model Class</th>
-                        <th className="p-4 font-medium">Median Conf.</th>
-                        <th className="p-4 font-medium">Action</th>
+                        <th className="p-4 font-medium">Type</th>
+                        <th className="p-4 font-medium">Confidence</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
@@ -586,18 +866,15 @@ export default function App() {
                           onClick={() => handleRowClick(flow)}
                         >
                           <td className="p-4 text-slate-400 font-mono text-xs">{flow.arrival_time}</td>
-                          <td className="p-4 text-blue-400 font-mono text-xs">{flow.flow_id}</td>
-                          <td className="p-4 font-mono text-xs">{flow.source_ip}</td>
-                          <td className="p-4 font-mono text-xs">{flow.destination_ip}</td>
+                          <td className="p-4 font-mono text-xs">
+                            {flow.source_ip} → {flow.destination_ip}
+                          </td>
                           <td className="p-4">{triageBadge(flow.triage)}</td>
                           <td className="p-4 font-mono text-xs text-slate-300">{flow.model_class}</td>
                           <td className="p-4">
                             <span className={medianConfClass(flow, summary.calibrated_threshold)}>
                               {formatMedianConf(flow)}
                             </span>
-                          </td>
-                          <td className="p-4 text-slate-400 text-xs flex items-center">
-                            Analyze <ArrowRight size={14} className="ml-1" />
                           </td>
                         </tr>
                       ))}

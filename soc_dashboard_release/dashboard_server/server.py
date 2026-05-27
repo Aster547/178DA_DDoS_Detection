@@ -311,7 +311,10 @@ class Handler(BaseHTTPRequestHandler):
                         MAX(packets_rate) AS max_packets_rate,
                         SUM(CASE WHEN triage = 'attack' THEN 1 ELSE 0 END) AS n_attack,
                         SUM(CASE WHEN triage = 'benign' THEN 1 ELSE 0 END) AS n_benign,
-                        SUM(CASE WHEN triage = 'dubious' THEN 1 ELSE 0 END) AS n_dubious
+                        SUM(CASE WHEN triage = 'dubious' THEN 1 ELSE 0 END) AS n_dubious,
+                        COALESCE(SUM(CASE WHEN triage = 'attack' THEN packets_rate ELSE 0 END), 0) AS attack_packets_rate,
+                        COALESCE(SUM(CASE WHEN triage = 'benign' THEN packets_rate ELSE 0 END), 0) AS benign_packets_rate,
+                        COALESCE(SUM(CASE WHEN triage = 'dubious' THEN packets_rate ELSE 0 END), 0) AS dubious_packets_rate
                     FROM flows
                     WHERE arrival_ts IS NOT NULL
                     GROUP BY bucket_ts
@@ -328,6 +331,9 @@ class Handler(BaseHTTPRequestHandler):
                         "n_attack": r["n_attack"],
                         "n_benign": r["n_benign"],
                         "n_dubious": r["n_dubious"],
+                        "attack_packets_rate": r["attack_packets_rate"],
+                        "benign_packets_rate": r["benign_packets_rate"],
+                        "dubious_packets_rate": r["dubious_packets_rate"],
                     }
                     for r in rows
                 ]
