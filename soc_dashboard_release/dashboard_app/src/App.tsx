@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   BarChart2,
   ChevronLeft,
-  ChevronRight,
   HelpCircle,
   Server,
   ShieldAlert,
@@ -33,8 +32,22 @@ import type {
   Triage,
   TriageAnalytics,
 } from "./types";
+import {
+  Btn,
+  LoadingBlock,
+  LoadingScreen,
+  NavItem,
+  PaginationBar,
+  Panel,
+  PanelHeader,
+  StatCard,
+  TableWrap,
+  ThemeToggle,
+} from "./ui";
+import { getStoredTheme, persistTheme, type Theme } from "./theme";
 
-const ITEMS_PER_PAGE = 10;
+const PIE_HUB_FILL = "rgb(var(--pie-hub))";
+const ITEMS_PER_PAGE = 5;
 const PIE_RADIUS = 35;
 const PIE_CIRCUMFERENCE = 2 * Math.PI * PIE_RADIUS;
 
@@ -67,6 +80,9 @@ function formatHourTick(ts: number): string {
 
 function TriagePieChart({ counts, total }: { counts: Record<Triage, number>; total: number }) {
   const denom = total || 1;
+  const totalDigits = total.toLocaleString().length;
+  const centerTotalClass =
+    totalDigits > 7 ? "text-base" : totalDigits > 5 ? "text-lg" : totalDigits > 4 ? "text-xl" : "text-2xl";
   let cumulativeOffset = 0;
   const slices: { type: Triage; count: number; color: string }[] = [
     { type: "attack", count: counts.attack ?? 0, color: TRIAGE_COLORS.attack },
@@ -75,9 +91,10 @@ function TriagePieChart({ counts, total }: { counts: Record<Triage, number>; tot
   ];
 
   return (
-    <div className="flex items-center space-x-6 h-full">
-      <div className="w-32 h-32 relative">
-        <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+    <div className="flex flex-col items-center gap-4 w-full">
+      <div className="w-48 h-48 relative shrink-0">
+        <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90" aria-hidden>
+          <circle r={PIE_RADIUS - 10} cx="50" cy="50" fill={PIE_HUB_FILL} />
           {slices.map((slice, i) => {
             if (slice.count === 0) return null;
             const arcLen = (slice.count / denom) * PIE_CIRCUMFERENCE;
@@ -99,19 +116,21 @@ function TriagePieChart({ counts, total }: { counts: Record<Triage, number>; tot
             );
           })}
         </svg>
-        <div className="absolute inset-0 flex items-center justify-center flex-col">
-          <span className="text-2xl font-bold text-slate-100">{total.toLocaleString()}</span>
-          <span className="text-[10px] text-slate-400 uppercase">Total</span>
+        <div className="absolute inset-0 flex items-center justify-center flex-col pointer-events-none px-6">
+          <span className={`${centerTotalClass} font-bold text-slate-100 leading-none tabular-nums`}>
+            {total.toLocaleString()}
+          </span>
+          <span className="text-[10px] text-slate-400 uppercase tracking-wide mt-1">Total</span>
         </div>
       </div>
-      <div className="space-y-3 flex-1">
+      <div className="flex flex-col gap-2 w-full">
         {slices.map((slice) => (
-          <div key={slice.type} className="flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <span className="w-3 h-3 rounded-full" style={{ backgroundColor: slice.color }} />
-              <span className="text-sm text-slate-300 capitalize">{slice.type}</span>
+          <div key={slice.type} className="flex items-center justify-between gap-2 w-full">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: slice.color }} />
+              <span className="text-sm text-slate-300 capitalize truncate">{slice.type}</span>
             </div>
-            <span className="font-mono text-sm">
+            <span className="font-mono text-sm text-slate-200 shrink-0">
               {slice.count.toLocaleString()} ({((slice.count / denom) * 100).toFixed(0)}%)
             </span>
           </div>
@@ -236,7 +255,7 @@ function StackedAreaChart({
     : 0;
 
   return (
-    <div className="relative w-full h-44 bg-slate-950/50 rounded border border-slate-800">
+    <div className="relative w-full h-44 chart-surface">
       <svg
         viewBox="0 0 1000 200"
         preserveAspectRatio="none"
@@ -295,7 +314,7 @@ function StackedAreaChart({
       </svg>
       {hoverBucket && (
         <div
-          className="absolute top-2 px-2 py-1.5 text-[10px] bg-slate-950/95 border border-slate-700 rounded font-mono pointer-events-none"
+          className="absolute top-2 px-2 py-1.5 text-[10px] chart-tooltip"
           style={{
             left: `${Math.min(Math.max(((hoverBucket.bucket_ts - layout.minTs) / (layout.maxTs - layout.minTs)) * 100, 5), 80)}%`,
             transform: "translateX(-50%)",
@@ -311,11 +330,249 @@ function StackedAreaChart({
           <div className="flex justify-between gap-3" style={{ color: TRIAGE_COLORS.benign }}>
             <span>Benign</span><span>{hoverBucket.benign_packets_rate.toFixed(0)}</span>
           </div>
-          <div className="flex justify-between gap-3 text-slate-400 mt-1 pt-1 border-t border-slate-800">
+          <div className="flex justify-between gap-3 text-slate-400 mt-1 pt-1 border-t border-slate-200 dark:border-slate-800">
             <span>Total pkts/s</span><span>{hoverTotal.toFixed(0)}</span>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function bucketsInPageWindow(
+  buckets: TimeseriesBucket[],
+  pageMinTs: number | null,
+  pageMaxTs: number | null,
+  bucketMs: number
+): TimeseriesBucket[] {
+  if (pageMinTs == null || pageMaxTs == null) return buckets;
+  return buckets.filter((b) => b.bucket_ts + bucketMs > pageMinTs && b.bucket_ts <= pageMaxTs);
+}
+
+function aggregateWindowStats(
+  buckets: TimeseriesBucket[],
+  fallback: { n_flows: number; coverage: number }
+): { n_flows: number; coverage: number } {
+  if (!buckets.length) return fallback;
+  const n_flows = buckets.reduce((s, b) => s + b.n_flows, 0);
+  const coverage =
+    n_flows > 0
+      ? buckets.reduce((s, b) => {
+          const bucketCov =
+            b.coverage ??
+            (b.n_flows > 0
+              ? (b.n_accepted ?? b.n_attack + b.n_benign) / b.n_flows
+              : 0);
+          return s + bucketCov * b.n_flows;
+        }, 0) / n_flows
+      : fallback.coverage;
+  return { n_flows, coverage };
+}
+
+function nearestBucketIndex(buckets: TimeseriesBucket[], ts: number): number {
+  let best = 0;
+  let bestDist = Infinity;
+  buckets.forEach((b, i) => {
+    const d = Math.abs(b.bucket_ts - ts);
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+function FlowsVolumeChart({
+  series,
+  layout,
+  hoverIdx,
+  setHoverIdx,
+}: {
+  series: TimeseriesAnalytics;
+  layout: AxisLayout;
+  hoverIdx: number | null;
+  setHoverIdx: (idx: number | null) => void;
+}) {
+  const { buckets } = series;
+  const maxFlows = Math.max(...buckets.map((b) => b.n_flows), 1);
+  const yFor = (v: number) => 180 - (v / maxFlows) * 160;
+  const barHalfWidth = Math.max(
+    ((layout.bucketMs / (layout.maxTs - layout.minTs)) * 960) / 2 - 1,
+    4
+  );
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPx = ((e.clientX - rect.left) / rect.width) * 1000;
+    const ts = layout.minTs + ((xPx - 20) / 960) * (layout.maxTs - layout.minTs);
+    setHoverIdx(nearestBucketIndex(buckets, ts));
+  };
+
+  return (
+    <div className="relative w-full h-28 chart-surface">
+      <svg
+        viewBox="0 0 1000 200"
+        preserveAspectRatio="none"
+        className="w-full h-full"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {layout.hourTicks.map((t, i) => (
+          <line
+            key={`flows-grid-${i}`}
+            x1={tsToX(t, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(t, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(148,163,184,0.12)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {layout.pageStartX != null && layout.pageEndX != null && (
+          <rect
+            x={layout.pageStartX}
+            y="0"
+            width={Math.max(layout.pageEndX - layout.pageStartX, 10)}
+            height="200"
+            fill="rgba(59, 130, 246, 0.08)"
+          />
+        )}
+        {buckets.map((b, i) => {
+          const cx = tsToX(b.bucket_ts, layout.minTs, layout.maxTs);
+          const h = 180 - yFor(b.n_flows);
+          const isHover = i === hoverIdx;
+          return (
+            <rect
+              key={`flows-${i}`}
+              x={cx - barHalfWidth}
+              y={180 - h}
+              width={barHalfWidth * 2}
+              height={Math.max(h, 0)}
+              fill={isHover ? "#60a5fa" : "#3b82f6"}
+              opacity={hoverIdx == null || isHover ? 0.85 : 0.45}
+            />
+          );
+        })}
+        {hoverIdx != null && buckets[hoverIdx] && (
+          <line
+            x1={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(226,232,240,0.7)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
+    </div>
+  );
+}
+
+function CoverageLineChart({
+  series,
+  layout,
+  minCoverage,
+  hoverIdx,
+  setHoverIdx,
+}: {
+  series: TimeseriesAnalytics;
+  layout: AxisLayout;
+  minCoverage: number;
+  hoverIdx: number | null;
+  setHoverIdx: (idx: number | null) => void;
+}) {
+  const { buckets } = series;
+  const yFor = (coverage: number) => 180 - Math.min(Math.max(coverage, 0), 1) * 160;
+  const targetY = yFor(minCoverage);
+  const cov = (b: TimeseriesBucket) =>
+    b.coverage ?? (b.n_flows > 0 ? (b.n_accepted ?? b.n_attack + b.n_benign) / b.n_flows : 0);
+  const points = buckets
+    .map((b) => `${tsToX(b.bucket_ts, layout.minTs, layout.maxTs)},${yFor(cov(b))}`)
+    .join(" ");
+
+  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPx = ((e.clientX - rect.left) / rect.width) * 1000;
+    const ts = layout.minTs + ((xPx - 20) / 960) * (layout.maxTs - layout.minTs);
+    setHoverIdx(nearestBucketIndex(buckets, ts));
+  };
+
+  return (
+    <div className="relative w-full h-28 chart-surface">
+      <svg
+        viewBox="0 0 1000 200"
+        preserveAspectRatio="none"
+        className="w-full h-full"
+        onMouseMove={onMove}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {layout.hourTicks.map((t, i) => (
+          <line
+            key={`cov-grid-${i}`}
+            x1={tsToX(t, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(t, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(148,163,184,0.12)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {layout.pageStartX != null && layout.pageEndX != null && (
+          <rect
+            x={layout.pageStartX}
+            y="0"
+            width={Math.max(layout.pageEndX - layout.pageStartX, 10)}
+            height="200"
+            fill="rgba(59, 130, 246, 0.08)"
+          />
+        )}
+        <line
+          x1="20"
+          y1={targetY}
+          x2="980"
+          y2={targetY}
+          stroke="rgba(16, 185, 129, 0.55)"
+          strokeWidth="1"
+          strokeDasharray="6 4"
+          vectorEffect="non-scaling-stroke"
+        />
+        {buckets.length > 1 && (
+          <polyline
+            points={points}
+            fill="none"
+            stroke="#10b981"
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+        {buckets.map((b, i) => (
+          <circle
+            key={`cov-pt-${i}`}
+            cx={tsToX(b.bucket_ts, layout.minTs, layout.maxTs)}
+            cy={yFor(cov(b))}
+            r={hoverIdx === i ? 5 : 3}
+            fill="#10b981"
+            opacity={hoverIdx == null || hoverIdx === i ? 1 : 0.4}
+          />
+        ))}
+        {hoverIdx != null && buckets[hoverIdx] && (
+          <line
+            x1={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y1="0"
+            x2={tsToX(buckets[hoverIdx].bucket_ts, layout.minTs, layout.maxTs)}
+            y2="200"
+            stroke="rgba(226,232,240,0.7)"
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
+      <span className="absolute right-2 top-1 text-[9px] text-emerald-500/80 font-mono">
+        target {(minCoverage * 100).toFixed(0)}%
+      </span>
     </div>
   );
 }
@@ -357,7 +614,7 @@ function StackedBarChart({
   };
 
   return (
-    <div className="relative w-full h-32 bg-slate-950/50 rounded border border-slate-800">
+    <div className="relative w-full h-32 chart-surface">
       <svg
         viewBox="0 0 1000 200"
         preserveAspectRatio="none"
@@ -426,7 +683,7 @@ function StackedBarChart({
       </svg>
       {hoverIdx != null && buckets[hoverIdx] && (
         <div
-          className="absolute top-1 px-2 py-1 text-[10px] bg-slate-950/95 border border-slate-700 rounded font-mono pointer-events-none"
+          className="absolute top-1 px-2 py-1 text-[10px] chart-tooltip"
           style={{
             left: `${Math.min(Math.max(((buckets[hoverIdx].bucket_ts - layout.minTs) / (layout.maxTs - layout.minTs)) * 100, 5), 80)}%`,
             transform: "translateX(-50%)",
@@ -446,6 +703,7 @@ function StackedBarChart({
 
 function StoryTimeSeries({
   series,
+  summary,
   currentPage,
   totalPages,
   pageMinTs,
@@ -453,6 +711,7 @@ function StoryTimeSeries({
   onPageChange,
 }: {
   series: TimeseriesAnalytics;
+  summary: Summary;
   currentPage: number;
   totalPages: number;
   pageMinTs: number | null;
@@ -491,9 +750,63 @@ function StoryTimeSeries({
     pageEndX,
   };
 
+  const scenarioFallback = { n_flows: summary.n_flows, coverage: summary.coverage };
+  const pageBuckets = bucketsInPageWindow(buckets, pageMinTs, pageMaxTs, bucket_ms);
+  const defaultStats = aggregateWindowStats(
+    pageBuckets.length ? pageBuckets : buckets,
+    scenarioFallback
+  );
+  const hoverBucket = hoverIdx != null ? buckets[hoverIdx] : null;
+  const displayFlows = hoverBucket ? hoverBucket.n_flows : defaultStats.n_flows;
+  const bucketCoverage = (b: TimeseriesBucket) =>
+    b.coverage ??
+    (b.n_flows > 0 ? (b.n_accepted ?? b.n_attack + b.n_benign) / b.n_flows : 0);
+  const displayCoverage = hoverBucket ? bucketCoverage(hoverBucket) : defaultStats.coverage;
+  const statsCaption = hoverBucket
+    ? formatHourTick(hoverBucket.bucket_ts)
+    : pageBuckets.length
+      ? "Table page time window"
+      : "Scenario total";
+
   return (
     <div className="w-full flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-3 mb-1">
+        <div className="stat-tile">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Flows in window</div>
+          <div className="text-xl font-bold text-slate-100 tabular-nums mt-0.5">{displayFlows.toLocaleString()}</div>
+          <div className="text-[10px] text-slate-500 font-mono mt-0.5">{statsCaption}</div>
+        </div>
+        <div className="stat-tile">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500 flex items-center justify-between gap-2">
+            <span>Bucket acceptance</span>
+            <span className="text-emerald-400/90 normal-case">≥ {(summary.min_coverage * 100).toFixed(0)}%</span>
+          </div>
+          <div className="text-xl font-bold text-emerald-400 tabular-nums mt-0.5">
+            {(displayCoverage * 100).toFixed(1)}%
+          </div>
+          <div className="text-[10px] text-slate-500 font-mono mt-0.5">{statsCaption}</div>
+        </div>
+      </div>
       <div className="text-[10px] uppercase tracking-wide text-slate-500 px-1">
+        Flows per {bucket_label} bucket
+      </div>
+      <FlowsVolumeChart
+        series={series}
+        layout={layout}
+        hoverIdx={hoverIdx}
+        setHoverIdx={setHoverIdx}
+      />
+      <div className="text-[10px] uppercase tracking-wide text-slate-500 px-1 mt-1">
+        Acceptance rate by {bucket_label} bucket (λ* selective prediction)
+      </div>
+      <CoverageLineChart
+        series={series}
+        layout={layout}
+        minCoverage={summary.min_coverage}
+        hoverIdx={hoverIdx}
+        setHoverIdx={setHoverIdx}
+      />
+      <div className="text-[10px] uppercase tracking-wide text-slate-500 px-1 mt-1">
         Packets / sec by triage (stacked)
       </div>
       <StackedAreaChart
@@ -520,14 +833,14 @@ function StoryTimeSeries({
           </span>
         ))}
       </div>
-      <div className="mt-2 px-2">
+      <div className="mt-3 px-1 py-3 stat-tile">
         <input
           type="range"
           min={1}
           max={totalPages}
           value={currentPage}
           onChange={(e) => onPageChange(Number(e.target.value))}
-          className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-500"
+          className="w-full h-1.5 bg-slate-700/80 rounded-full appearance-none cursor-pointer"
         />
         <div className="flex justify-between text-xs text-slate-500 mt-1 font-mono">
           <span>{formatTsLabel(min_ts, bucket_label)}</span>
@@ -541,16 +854,8 @@ function StoryTimeSeries({
 
 function triageBadge(triage: Triage) {
   const cls =
-    triage === "attack"
-      ? "bg-red-500/10 text-red-400 border-red-500/20"
-      : triage === "dubious"
-        ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
-        : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20";
-  return (
-    <span className={`px-2.5 py-1 rounded-full text-xs font-medium border ${cls}`}>
-      {triage.toUpperCase()}
-    </span>
-  );
+    triage === "attack" ? "badge-attack" : triage === "dubious" ? "badge-dubious" : "badge-benign";
+  return <span className={cls}>{triage}</span>;
 }
 
 function medianConfClass(flow: FlowRecord, threshold: number): string {
@@ -562,6 +867,7 @@ function formatMedianConf(flow: FlowRecord): string {
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(getStoredTheme);
   const [activeTab, setActiveTab] = useState<"triage" | "dubious" | "health" | "drilldown">("triage");
   const [selectedFlow, setSelectedFlow] = useState<FlowRecord | null>(null);
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -688,191 +994,200 @@ export default function App() {
 
   const thresholdPct = (summary?.calibrated_threshold ?? 0.8) * 100;
 
+  const toggleTheme = () => {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    persistTheme(next);
+    setTheme(next);
+  };
+
   if (loading && !summary) {
-    return (
-      <div className="h-screen bg-slate-950 flex items-center justify-center text-slate-400">
-        Loading dashboard…
-      </div>
-    );
+    return <LoadingScreen />;
   }
 
   if (error && !summary) {
     return (
-      <div className="h-screen bg-slate-950 flex flex-col items-center justify-center text-red-400 gap-2">
-        <p>{error}</p>
-        <p className="text-slate-500 text-sm">Start: python dashboard_server/server.py</p>
+      <div className="h-screen flex flex-col items-center justify-center gap-3 px-6">
+        <div className="alert-error max-w-md text-center">{error}</div>
+        <p className="text-slate-500 text-sm font-mono">python dashboard_server/server.py</p>
       </div>
     );
   }
 
+  const pageTitle =
+    activeTab === "drilldown" && selectedFlow
+      ? "Incident drill-down"
+      : activeTab === "triage"
+        ? "DDoS detection report"
+        : activeTab === "dubious"
+          ? "Manual abstention queue"
+          : "Model health & SHAP";
+
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-200 font-sans">
-      <div className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col">
-        <div className="p-4 border-b border-slate-800 flex items-center space-x-2">
-          <ShieldAlert className="text-blue-500" size={24} />
-          <span className="font-bold text-lg tracking-wider text-slate-100">BCCC SOC</span>
+    <div className="app-shell flex h-screen overflow-hidden">
+      <aside className="shell-aside w-[17rem] shrink-0 flex flex-col">
+        <div className="p-5 border-b border-slate-200 dark:border-slate-800/80">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-sky-500/15 ring-1 ring-sky-500/30 shadow-glow">
+              <ShieldAlert className="text-sky-400" size={22} />
+            </div>
+            <div>
+              <div className="font-bold text-base text-slate-50 tracking-tight">BCCC SOC</div>
+              <div className="text-[10px] text-slate-500 uppercase tracking-widest">DDoS operations</div>
+            </div>
+          </div>
         </div>
-        <nav className="flex-1 py-4 space-y-1">
-          <button
-            type="button"
+        <nav className="flex-1 p-3 space-y-1">
+          <NavItem
+            active={activeTab === "triage"}
             onClick={() => {
               setActiveTab("triage");
               setSelectedFlow(null);
             }}
-            className={`w-full flex items-center space-x-3 px-4 py-3 text-sm ${
-              activeTab === "triage" ? "bg-blue-900/30 text-blue-400 border-r-2 border-blue-500" : "text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            <Activity size={18} />
-            <span>DDoS Detection Report</span>
-          </button>
-          <button
-            type="button"
+            icon={<Activity size={18} />}
+            label="Detection report"
+          />
+          <NavItem
+            active={activeTab === "dubious"}
             onClick={() => setActiveTab("dubious")}
-            className={`w-full flex items-center justify-between px-4 py-3 text-sm ${
-              activeTab === "dubious" ? "bg-blue-900/30 text-blue-400 border-r-2 border-blue-500" : "text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            <div className="flex items-center space-x-3">
-              <HelpCircle size={18} />
-              <span>Dubious Queue</span>
-            </div>
-            <span className="bg-amber-500/20 text-amber-400 text-xs py-0.5 px-2 rounded-full">
-              {summary?.dubious_count ?? 0}
-            </span>
-          </button>
-          <button
-            type="button"
+            icon={<HelpCircle size={18} />}
+            label="Dubious queue"
+            badge={
+              <span className="badge-dubious tabular-nums">{summary?.dubious_count ?? 0}</span>
+            }
+          />
+          <NavItem
+            active={activeTab === "health"}
             onClick={() => setActiveTab("health")}
-            className={`w-full flex items-center space-x-3 px-4 py-3 text-sm ${
-              activeTab === "health" ? "bg-blue-900/30 text-blue-400 border-r-2 border-blue-500" : "text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            <BarChart2 size={18} />
-            <span>Model Health & SHAP</span>
-          </button>
+            icon={<BarChart2 size={18} />}
+            label="Model health"
+          />
         </nav>
-        <div className="p-4 border-t border-slate-800 text-xs text-slate-500">
-          Model: B1D-CNN Hybrid
-          <br />
-          Min coverage: {((summary?.min_coverage ?? 0.8) * 100).toFixed(0)}%
-          <br />
-          Synthetic flow metadata
+        <div className="p-4 m-3 rounded-xl bg-[rgb(var(--surface-inset))]/50 border border-slate-200 dark:border-slate-800/80 text-[11px] text-slate-500 space-y-1 font-mono">
+          <div>B1D-CNN hybrid</div>
+          <div>Coverage ≥ {((summary?.min_coverage ?? 0.8) * 100).toFixed(0)}%</div>
+          <div className="text-slate-600">Synthetic flow metadata</div>
         </div>
-      </div>
+      </aside>
 
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <header className="h-16 border-b border-slate-800 flex items-center justify-between px-6 bg-slate-900/50">
-          <h1 className="text-xl font-semibold text-slate-100">
-            {activeTab === "drilldown" && selectedFlow
-              ? `Incident Drill-Down: ${selectedFlow.flow_id}`
-              : activeTab === "triage"
-                ? "DDoS Detection Report"
-                : activeTab === "dubious"
-                  ? "Manual Abstention Queue"
-                  : "Model Health & Global SHAP"}
-          </h1>
-          <div className="flex items-center space-x-2 text-sm text-slate-400">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            System Active
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="shell-header shrink-0 h-[4.25rem] flex items-center justify-between px-6 lg:px-8">
+          <div>
+            <h1 className="text-lg font-semibold text-slate-50 tracking-tight capitalize">{pageTitle}</h1>
+            {activeTab === "drilldown" && selectedFlow && (
+              <p className="text-xs font-mono text-sky-600 dark:text-sky-400/90 mt-0.5">{selectedFlow.flow_id}</p>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 bg-emerald-500/10 border border-emerald-500/25 dark:border-emerald-500/20 rounded-full px-3 py-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
+              Live
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 overflow-auto p-6">
-          {error && (
-            <div className="mb-4 p-3 bg-red-900/30 border border-red-800 text-red-300 text-sm rounded">
-              {error}
-            </div>
-          )}
+        <main className="flex-1 overflow-auto p-6 lg:p-8 custom-scrollbar">
+          {error && <div className="alert-error mb-5">{error}</div>}
 
           {meta?.scenario_banner && activeTab === "triage" && (
-            <div className="mb-4 p-3 bg-blue-900/20 border border-blue-800/50 text-blue-200 text-sm rounded">
-              {meta.scenario_banner}
-            </div>
+            <div className="alert-info mb-6">{meta.scenario_banner}</div>
           )}
 
           {activeTab === "triage" && summary && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-3 gap-4">
-                <div className="bg-slate-900 p-4 rounded-lg border border-slate-800">
-                  <div className="text-slate-400 text-sm mb-1">Flows in window</div>
-                  <div className="text-2xl font-bold">{summary.n_flows.toLocaleString()}</div>
-                </div>
-                <div className="bg-slate-900 p-4 rounded-lg border border-slate-800">
-                  <div className="text-slate-400 text-sm mb-1 flex justify-between">
-                    <span>System Coverage Rate</span>
-                    <span className="text-emerald-400 text-xs">Target ≥ {(summary.min_coverage * 100).toFixed(0)}%</span>
-                  </div>
-                  <div className="text-2xl font-bold text-emerald-400">{(summary.coverage * 100).toFixed(1)}%</div>
-                </div>
-                <div className="bg-slate-900 p-4 rounded-lg border border-slate-800">
-                  <div className="text-slate-400 text-sm mb-1">Pending Dubious Review</div>
-                  <div className="text-2xl font-bold text-amber-400">{summary.dubious_count.toLocaleString()}</div>
-                </div>
+            <div className="space-y-6 max-w-[1600px]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <StatCard
+                  label="Pending dubious review"
+                  value={summary.dubious_count.toLocaleString()}
+                  tone="amber"
+                  icon={<HelpCircle size={18} className="text-amber-500/80" />}
+                  hint="Abstained below λ* — needs analyst review"
+                />
+                <StatCard
+                  label="Total flows"
+                  value={summary.n_flows.toLocaleString()}
+                  icon={<Activity size={18} />}
+                  hint="Full scenario window"
+                />
+                <StatCard
+                  label="Scenario coverage"
+                  value={`${(summary.coverage * 100).toFixed(1)}%`}
+                  tone="emerald"
+                  icon={<Target size={18} className="text-emerald-500/80" />}
+                  hint={`Target ≥ ${(summary.min_coverage * 100).toFixed(0)}%`}
+                />
               </div>
 
-              <div className="grid grid-cols-3 gap-6">
-                <div className="col-span-1 bg-slate-900 p-5 rounded-lg border border-slate-800 flex flex-col">
-                  <h3 className="text-slate-400 text-sm font-medium mb-2">3-Class Operational Triage</h3>
-                  <div className="flex-1">
-                    {triageAnalytics ? (
-                      <TriagePieChart counts={triageAnalytics.counts} total={triageAnalytics.total} />
-                    ) : (
-                      <div className="text-slate-500 text-sm">Loading triage distribution…</div>
-                    )}
-                  </div>
-                </div>
-                <div className="col-span-2 bg-slate-900 p-5 rounded-lg border border-slate-800 flex flex-col">
-                  <h3 className="text-slate-400 text-sm font-medium mb-2">
-                    24-hour traffic narrative
-                    {timeseriesAnalytics?.bucket_label
-                      ? ` (${timeseriesAnalytics.bucket_label} buckets, all flows)`
-                      : ""}
-                  </h3>
-                  <div className="flex-1">
-                    {timeseriesAnalytics ? (
-                      <StoryTimeSeries
-                        series={timeseriesAnalytics}
-                        currentPage={currentPage}
-                        totalPages={totalPages}
-                        pageMinTs={pageTimeBounds.pageMinTs}
-                        pageMaxTs={pageTimeBounds.pageMaxTs}
-                        onPageChange={setCurrentPage}
-                      />
-                    ) : (
-                      <div className="text-slate-500 text-sm">Loading time series…</div>
-                    )}
-                  </div>
-                </div>
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <Panel className="xl:col-span-1 flex flex-col !p-5">
+                  <PanelHeader title="Operational triage" subtitle="3-class distribution" />
+                  {triageAnalytics ? (
+                    <TriagePieChart counts={triageAnalytics.counts} total={triageAnalytics.total} />
+                  ) : (
+                    <LoadingBlock message="Loading triage distribution…" />
+                  )}
+                </Panel>
+                <Panel className="xl:col-span-2 flex flex-col !p-5">
+                  <PanelHeader
+                    title="24-hour traffic narrative"
+                    subtitle={
+                      timeseriesAnalytics?.bucket_label
+                        ? `${timeseriesAnalytics.bucket_label} buckets · all flows`
+                        : "Time-series analytics"
+                    }
+                  />
+                  {timeseriesAnalytics ? (
+                    <StoryTimeSeries
+                      series={timeseriesAnalytics}
+                      summary={summary}
+                      currentPage={currentPage}
+                      totalPages={totalPages}
+                      pageMinTs={pageTimeBounds.pageMinTs}
+                      pageMaxTs={pageTimeBounds.pageMaxTs}
+                      onPageChange={setCurrentPage}
+                    />
+                  ) : (
+                    <LoadingBlock message="Loading time series…" />
+                  )}
+                </Panel>
               </div>
 
-              <div className="bg-slate-900 rounded-lg border border-slate-800">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+              <div>
+                <PanelHeader title="Flow feed" subtitle="Click a row for incident drill-down" />
+                <TableWrap
+                  footer={
+                    <PaginationBar
+                      label={`Showing ${(currentPage - 1) * ITEMS_PER_PAGE + 1}–${Math.min(currentPage * ITEMS_PER_PAGE, totalFlows)} of ${totalFlows.toLocaleString()}`}
+                      page={currentPage}
+                      totalPages={totalPages}
+                      prevDisabled={currentPage <= 1}
+                      nextDisabled={currentPage >= totalPages}
+                      onPrev={() => setCurrentPage((p) => p - 1)}
+                      onNext={() => setCurrentPage((p) => p + 1)}
+                    />
+                  }
+                >
+                  <table className="w-full text-left text-sm table-shell text-slate-800 dark:text-slate-200">
+                    <thead>
                       <tr>
-                        <th className="p-4 font-medium">Arrival Time</th>
-                        <th className="p-4 font-medium">Source → Destination</th>
-                        <th className="p-4 font-medium">Operational Triage</th>
-                        <th className="p-4 font-medium">Type</th>
-                        <th className="p-4 font-medium">Confidence</th>
+                        <th>Arrival time</th>
+                        <th>Source → destination</th>
+                        <th>Triage</th>
+                        <th>Model class</th>
+                        <th>Confidence</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/50">
+                    <tbody>
                       {flows.map((flow) => (
-                        <tr
-                          key={flow.flow_id}
-                          className="hover:bg-slate-800/50 cursor-pointer"
-                          onClick={() => handleRowClick(flow)}
-                        >
-                          <td className="p-4 text-slate-400 font-mono text-xs">{flow.arrival_time}</td>
-                          <td className="p-4 font-mono text-xs">
+                        <tr key={flow.flow_id} className="cursor-pointer" onClick={() => handleRowClick(flow)}>
+                          <td className="text-slate-400 font-mono text-xs">{flow.arrival_time}</td>
+                          <td className="font-mono text-xs text-slate-300">
                             {flow.source_ip} → {flow.destination_ip}
                           </td>
-                          <td className="p-4">{triageBadge(flow.triage)}</td>
-                          <td className="p-4 font-mono text-xs text-slate-300">{flow.model_class}</td>
-                          <td className="p-4">
-                            <span className={medianConfClass(flow, summary.calibrated_threshold)}>
+                          <td>{triageBadge(flow.triage)}</td>
+                          <td className="font-mono text-xs text-slate-400">{flow.model_class}</td>
+                          <td>
+                            <span className={`font-mono text-xs ${medianConfClass(flow, summary.calibrated_threshold)}`}>
                               {formatMedianConf(flow)}
                             </span>
                           </td>
@@ -880,70 +1195,52 @@ export default function App() {
                       ))}
                     </tbody>
                   </table>
-                </div>
-                <div className="p-4 border-t border-slate-800 flex justify-between text-sm">
-                  <span className="text-slate-500">
-                    Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1}–{Math.min(currentPage * ITEMS_PER_PAGE, totalFlows)} of {totalFlows.toLocaleString()}
-                  </span>
-                  <div className="flex space-x-2">
-                    <button
-                      type="button"
-                      disabled={currentPage <= 1}
-                      onClick={() => setCurrentPage((p) => p - 1)}
-                      className="px-3 py-1 bg-slate-800 rounded disabled:opacity-50 flex items-center"
-                    >
-                      <ChevronLeft size={16} className="mr-1" /> Prev
-                    </button>
-                    <span className="px-3 py-1 font-mono text-slate-400">
-                      Page {currentPage} / {totalPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={currentPage >= totalPages}
-                      onClick={() => setCurrentPage((p) => p + 1)}
-                      className="px-3 py-1 bg-slate-800 rounded disabled:opacity-50 flex items-center"
-                    >
-                      Next <ChevronRight size={16} className="ml-1" />
-                    </button>
-                  </div>
-                </div>
+                </TableWrap>
               </div>
             </div>
           )}
 
           {activeTab === "dubious" && (
-            <div className="space-y-4">
-              <p className="text-slate-400 text-sm">
-                Flows abstained by Zhang selective prediction (below calibrated λ*). Model class shown as Unknown until reviewed.
-              </p>
-              <div className="bg-slate-900 rounded-lg border border-slate-800 overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-950 text-slate-400">
+            <div className="space-y-5 max-w-[1400px]">
+              <Panel className="!p-4">
+                <p className="text-sm text-slate-400 leading-relaxed">
+                  Flows abstained by Zhang selective prediction (below calibrated λ*). Open a row to inspect
+                  uncertainty and local SHAP.
+                </p>
+              </Panel>
+              <TableWrap
+                footer={
+                  <PaginationBar
+                    label={`${dubiousTotal.toLocaleString()} abstained flows`}
+                    page={dubiousPage}
+                    totalPages={dubiousTotalPages}
+                    prevDisabled={dubiousPage <= 1}
+                    nextDisabled={dubiousPage >= dubiousTotalPages}
+                    onPrev={() => setDubiousPage((p) => p - 1)}
+                    onNext={() => setDubiousPage((p) => p + 1)}
+                  />
+                }
+              >
+                <table className="w-full text-sm table-shell">
+                  <thead>
                     <tr>
-                      <th className="p-3">Arrival</th>
-                      <th className="p-3">Flow ID</th>
-                      <th className="p-3">Source → Dest</th>
-                      <th className="p-3">Median Conf.</th>
+                      <th>Arrival</th>
+                      <th>Flow ID</th>
+                      <th>Source → dest</th>
+                      <th>Median conf.</th>
                     </tr>
                   </thead>
                   <tbody>
                     {dubiousFlows.map((f) => (
-                      <tr
-                        key={f.flow_id}
-                        className="border-t border-slate-800 hover:bg-slate-800/50 cursor-pointer"
-                        onClick={() => handleRowClick(f)}
-                      >
-                        <td className="p-3 font-mono text-xs">{f.arrival_time}</td>
-                        <td className="p-3 text-blue-400 font-mono text-xs">{f.flow_id}</td>
-                        <td className="p-3 font-mono text-xs">
+                      <tr key={f.flow_id} className="cursor-pointer" onClick={() => handleRowClick(f)}>
+                        <td className="font-mono text-xs text-slate-400">{f.arrival_time}</td>
+                        <td className="text-sky-400 font-mono text-xs">{f.flow_id}</td>
+                        <td className="font-mono text-xs text-slate-300">
                           {f.source_ip} → {f.destination_ip}
                         </td>
-                        <td className="p-3">
+                        <td>
                           <span
-                            className={medianConfClass(
-                              f,
-                              summary?.calibrated_threshold ?? 0.8
-                            )}
+                            className={`font-mono text-xs ${medianConfClass(f, summary?.calibrated_threshold ?? 0.8)}`}
                           >
                             {formatMedianConf(f)}
                           </span>
@@ -952,219 +1249,220 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-500">{dubiousTotal.toLocaleString()} abstained flows</span>
-                <div className="flex gap-2">
-                  <button type="button" disabled={dubiousPage <= 1} onClick={() => setDubiousPage((p) => p - 1)} className="px-3 py-1 bg-slate-800 rounded disabled:opacity-50">
-                    Prev
-                  </button>
-                  <span className="text-slate-400 font-mono">
-                    {dubiousPage} / {dubiousTotalPages}
-                  </span>
-                  <button type="button" disabled={dubiousPage >= dubiousTotalPages} onClick={() => setDubiousPage((p) => p + 1)} className="px-3 py-1 bg-slate-800 rounded disabled:opacity-50">
-                    Next
-                  </button>
-                </div>
-              </div>
+              </TableWrap>
             </div>
           )}
 
           {activeTab === "health" && summary && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-6">
-                <div className="bg-slate-900 p-6 rounded-lg border border-slate-800 flex justify-between items-center">
-                  <div>
-                    <h2 className="text-lg font-semibold flex items-center">
-                      <Target size={20} className="mr-2 text-emerald-400" /> System Coverage Rate
-                    </h2>
-                    <p className="text-sm text-slate-400 mt-1">Auto-classified without abstention</p>
-                  </div>
-                  <div className="text-4xl font-bold text-emerald-400">{(summary.coverage * 100).toFixed(1)}%</div>
-                </div>
-                <div className="bg-slate-900 p-6 rounded-lg border border-slate-800 flex justify-between items-center">
-                  <div>
-                    <h2 className="text-lg font-semibold flex items-center">
-                      <Sliders size={20} className="mr-2 text-blue-400" /> Calibrated Threshold λ*
-                    </h2>
-                    <p className="text-sm text-slate-400 mt-1">Minimum median confidence to accept</p>
-                  </div>
-                  <div className="text-4xl font-bold text-blue-400">{thresholdPct.toFixed(1)}%</div>
-                </div>
+            <div className="space-y-6 max-w-[1400px]">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <StatCard
+                  label="System coverage rate"
+                  value={`${(summary.coverage * 100).toFixed(1)}%`}
+                  tone="emerald"
+                  icon={<Target size={18} className="text-emerald-500/80" />}
+                  hint="Auto-classified without abstention"
+                />
+                <StatCard
+                  label="Calibrated threshold λ*"
+                  value={`${thresholdPct.toFixed(1)}%`}
+                  tone="sky"
+                  icon={<Sliders size={18} className="text-sky-500/80" />}
+                  hint="Minimum median confidence to accept"
+                />
               </div>
-              <div className="grid grid-cols-2 gap-6">
-                <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
-                  <h3 className="text-slate-200 font-medium mb-4">Top rejections to Dubious (by predicted class)</h3>
-                  <div className="space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <Panel>
+                  <PanelHeader title="Rejections to dubious" subtitle="By predicted class (top 8)" />
+                  <div className="space-y-4">
                     {rejections.slice(0, 8).map((r) => (
                       <div key={r.class_name}>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="font-mono text-amber-400">{r.class_name}</span>
-                          <span>{(r.rejection_rate * 100).toFixed(1)}%</span>
+                        <div className="flex justify-between text-xs mb-1.5">
+                          <span className="font-mono text-amber-300/90">{r.class_name}</span>
+                          <span className="text-slate-400 tabular-nums">{(r.rejection_rate * 100).toFixed(1)}%</span>
                         </div>
-                        <div className="w-full bg-slate-950 rounded-full h-2">
-                          <div className="bg-amber-500 h-2 rounded-full" style={{ width: `${(r.rejection_rate / maxRej) * 100}%` }} />
+                        <div className="w-full bg-[rgb(var(--surface-inset))] rounded-full h-2 overflow-hidden">
+                          <div
+                            className="bg-gradient-to-r from-amber-600 to-amber-400 h-2 rounded-full transition-all"
+                            style={{ width: `${(r.rejection_rate / maxRej) * 100}%` }}
+                          />
                         </div>
                       </div>
                     ))}
                   </div>
-                </div>
-                <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
-                  <div className="flex justify-between mb-4">
-                    <h3 className="text-slate-200 font-medium">Global SHAP (mean |SHAP|)</h3>
-                    <select
-                      value={selectedShapClass}
-                      onChange={(e) => setSelectedShapClass(e.target.value)}
-                      className="bg-slate-950 border border-slate-700 text-xs rounded p-1.5 font-mono"
-                    >
-                      {shapClasses.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-2">
+                </Panel>
+                <Panel>
+                  <PanelHeader
+                    title="Global SHAP"
+                    subtitle="Mean |SHAP| by feature"
+                    action={
+                      <select
+                        value={selectedShapClass}
+                        onChange={(e) => setSelectedShapClass(e.target.value)}
+                        className="input-select"
+                      >
+                        {shapClasses.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    }
+                  />
+                  <div className="space-y-2.5">
                     {globalShapFeatures.map((f) => {
                       const max = globalShapFeatures[0]?.mean_abs ?? 1;
                       return (
-                        <div key={f.name} className="flex items-center gap-2">
-                          <div className="w-40 font-mono text-xs truncate" title={f.name}>
+                        <div key={f.name} className="flex items-center gap-3">
+                          <div className="w-36 font-mono text-[11px] truncate text-slate-400" title={f.name}>
                             {f.name}
                           </div>
-                          <div className="flex-1 bg-slate-950 h-3 rounded">
-                            <div className="bg-blue-500/80 h-3 rounded" style={{ width: `${(f.mean_abs / max) * 100}%` }} />
+                          <div className="flex-1 bg-[rgb(var(--surface-inset))] h-2.5 rounded-full overflow-hidden">
+                            <div
+                              className="bg-gradient-to-r from-sky-700 to-sky-400 h-2.5 rounded-full"
+                              style={{ width: `${(f.mean_abs / max) * 100}%` }}
+                            />
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                </div>
+                </Panel>
               </div>
             </div>
           )}
 
           {activeTab === "drilldown" && selectedFlow && (
-            <div className="space-y-6">
-              <button type="button" onClick={() => setActiveTab("triage")} className="text-blue-400 text-sm">
-                ← Back to Triage Feed
-              </button>
-              <div className="grid grid-cols-2 gap-6">
-                <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
-                  <h3 className="text-slate-400 text-sm mb-4">Model Classification</h3>
-                  <div className="flex justify-between">
+            <div className="space-y-6 max-w-[1500px]">
+              <Btn variant="subtle" onClick={() => setActiveTab("triage")}>
+                <ChevronLeft size={16} /> Back to flow feed
+              </Btn>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <Panel>
+                  <PanelHeader title="Model classification" subtitle="Operational vs fine-grained class" />
+                  <div className="flex justify-between items-end gap-4">
                     <div>
-                      <div className="text-xs text-slate-500">Operational (3-Class)</div>
-                      <div className="text-xl font-bold capitalize text-slate-100">{selectedFlow.triage}</div>
+                      <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-2">3-class triage</div>
+                      {triageBadge(selectedFlow.triage)}
                     </div>
                     <div className="text-right">
-                      <div className="text-xs text-slate-500">Model class (26)</div>
-                      <div className="font-mono text-slate-200 bg-slate-950 px-3 py-1 rounded border border-slate-800">
+                      <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-2">26-class model</div>
+                      <div className="font-mono text-sm text-slate-200 bg-[rgb(var(--surface-inset))] px-3 py-1.5 rounded-lg border border-slate-700/50">
                         {selectedFlow.model_class}
                       </div>
                     </div>
                   </div>
-                </div>
-                <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
-                  <h3 className="text-slate-400 text-sm mb-4">Epistemic uncertainty (T=30 ensemble)</h3>
-                  <div className={`text-2xl font-bold ${!selectedFlow.accepted ? "text-amber-400" : ""}`}>
-                    {(selectedFlow.confidence * 100).toFixed(1)}%{" "}
-                    <span className="text-sm font-normal text-slate-500">median</span>
+                </Panel>
+                <Panel>
+                  <PanelHeader title="Epistemic uncertainty" subtitle="T=30 ensemble · median confidence" />
+                  <div className={`text-3xl font-bold tabular-nums ${!selectedFlow.accepted ? "text-amber-400" : "text-slate-100"}`}>
+                    {(selectedFlow.confidence * 100).toFixed(1)}%
                   </div>
                   {!selectedFlow.accepted && (
-                    <p className="text-xs text-amber-400/90 mt-1">
-                      Abstained — below λ* ({thresholdPct.toFixed(1)}%); median for selective class
+                    <p className="text-xs text-amber-400/90 mt-2">
+                      Abstained below λ* ({thresholdPct.toFixed(1)}%)
                     </p>
                   )}
-                  <div className="relative h-4 bg-slate-800 rounded-full mt-4 overflow-hidden">
+                  <div className="relative h-5 bg-[rgb(var(--surface-inset))] rounded-full mt-5 overflow-hidden border border-slate-700/40">
                     <div
-                      className="absolute h-full bg-blue-500/30 border-x border-blue-400"
+                      className="absolute h-full bg-sky-500/25 border-x border-sky-400/60"
                       style={{
                         left: `${selectedFlow.confRange[0] * 100}%`,
                         width: `${(selectedFlow.confRange[1] - selectedFlow.confRange[0]) * 100}%`,
                       }}
                     />
-                    <div className="absolute h-full w-0.5 bg-white" style={{ left: `${selectedFlow.confidence * 100}%` }} />
-                    <div className="absolute h-full w-0.5 bg-red-500/50" style={{ left: `${thresholdPct}%` }} />
+                    <div className="absolute h-full w-0.5 bg-white shadow-sm" style={{ left: `${selectedFlow.confidence * 100}%` }} />
+                    <div className="absolute h-full w-px bg-red-400/70" style={{ left: `${thresholdPct}%` }} />
                   </div>
-                  <p className="text-xs text-slate-500 mt-2">
-                    {(selectedFlow.confRange[0] * 100).toFixed(0)}% – {(selectedFlow.confRange[1] * 100).toFixed(0)}% credible interval
+                  <p className="text-xs text-slate-500 mt-2 font-mono">
+                    CI {(selectedFlow.confRange[0] * 100).toFixed(0)}% – {(selectedFlow.confRange[1] * 100).toFixed(0)}%
                   </p>
-                </div>
+                </Panel>
               </div>
 
-              <div className="bg-slate-900 p-5 rounded-lg border border-slate-800">
-                <h3 className="text-slate-200 font-medium mb-1">Local SHAP (numeric channels)</h3>
-                <p className="text-xs text-slate-400 mb-4">
-                  Features pushing toward model class &quot;{selectedFlow.model_class}&quot;
-                </p>
+              <Panel>
+                <PanelHeader
+                  title="Local SHAP"
+                  subtitle={`Features toward class “${selectedFlow.model_class}”`}
+                />
                 <div className="space-y-3">
                   {(selectedFlow.shap_top ?? []).map((feat) => (
-                    <div key={feat.name} className="flex items-center text-sm gap-2">
-                      <div className="w-48 font-mono text-slate-300 truncate">
-                        {feat.name} <span className="text-slate-500">({feat.value.toFixed(4)})</span>
+                    <div key={feat.name} className="flex items-center text-sm gap-3">
+                      <div className="w-52 font-mono text-xs text-slate-400 truncate">
+                        {feat.name}{" "}
+                        <span className="text-slate-600">({feat.value.toFixed(4)})</span>
                       </div>
-                      <div className="flex-1 relative h-5 flex items-center">
-                        <div className="absolute w-full h-px bg-slate-700" />
+                      <div className="flex-1 relative h-6 flex items-center">
+                        <div className="absolute w-full h-px bg-slate-700/80" />
                         {feat.shap >= 0 ? (
-                          <div className="absolute left-1/2 h-3 bg-red-500/80 rounded-r" style={{ width: `${Math.min(Math.abs(feat.shap) * 200, 50)}%` }} />
+                          <div
+                            className="absolute left-1/2 h-3.5 bg-gradient-to-r from-red-700 to-red-400 rounded-r"
+                            style={{ width: `${Math.min(Math.abs(feat.shap) * 200, 50)}%` }}
+                          />
                         ) : (
-                          <div className="absolute right-1/2 h-3 bg-emerald-500/80 rounded-l" style={{ width: `${Math.min(Math.abs(feat.shap) * 200, 50)}%` }} />
+                          <div
+                            className="absolute right-1/2 h-3.5 bg-gradient-to-r from-emerald-400 to-emerald-700 rounded-l"
+                            style={{ width: `${Math.min(Math.abs(feat.shap) * 200, 50)}%` }}
+                          />
                         )}
                       </div>
-                      <span className={`w-14 text-right font-mono text-xs ${feat.shap >= 0 ? "text-red-400" : "text-emerald-400"}`}>
+                      <span
+                        className={`w-16 text-right font-mono text-xs tabular-nums ${feat.shap >= 0 ? "text-red-400" : "text-emerald-400"}`}
+                      >
                         {feat.shap >= 0 ? "+" : ""}
                         {feat.shap.toFixed(4)}
                       </span>
                     </div>
                   ))}
                 </div>
-              </div>
+              </Panel>
 
-              <div className="grid grid-cols-4 gap-6">
-                <div className="col-span-1 bg-slate-900 p-5 rounded-lg border border-indigo-900/50">
-                  <h3 className="text-slate-200 font-medium mb-4 flex items-center">
-                    <Server size={16} className="mr-2 text-indigo-400" /> Routing
-                  </h3>
+              <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                <Panel className="lg:col-span-1 !p-4 ring-1 ring-indigo-500/15">
+                  <PanelHeader
+                    title="Routing"
+                    subtitle="Endpoints & ports"
+                    action={<Server size={18} className="text-indigo-400/90" />}
+                  />
                   <div className="space-y-2 text-sm">
-                    <div className="flex justify-between bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400">src_port</span>
+                    <div className="flex justify-between bg-[rgb(var(--surface-inset))] px-3 py-2 rounded-lg border border-slate-700/40">
+                      <span className="text-slate-500">src_port</span>
                       <span className="font-mono text-indigo-300">{selectedFlow.src_port}</span>
                     </div>
-                    <div className="flex justify-between bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400">dst_port</span>
+                    <div className="flex justify-between bg-[rgb(var(--surface-inset))] px-3 py-2 rounded-lg border border-slate-700/40">
+                      <span className="text-slate-500">dst_port</span>
                       <span className="font-mono text-indigo-300">{selectedFlow.dst_port}</span>
                     </div>
-                    <div className="text-xs text-slate-500 pt-2">
+                    <p className="text-xs text-slate-500 font-mono pt-2 break-all">
                       {selectedFlow.source_ip} → {selectedFlow.destination_ip}
-                    </div>
+                    </p>
                   </div>
-                </div>
-                <div className="col-span-3 bg-slate-900 p-5 rounded-lg border border-slate-800">
-                  <h3 className="text-slate-200 font-medium mb-4 flex items-center">
-                    <Activity size={16} className="mr-2" /> Continuous flow statistics
-                  </h3>
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 max-h-[400px] overflow-y-auto custom-scrollbar pr-2">
+                </Panel>
+                <Panel className="lg:col-span-3">
+                  <PanelHeader title="Flow statistics" subtitle="Continuous features · clipped values flagged" />
+                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 max-h-[420px] overflow-y-auto custom-scrollbar pr-1">
                     {(featureNames.length ? featureNames : Object.keys(selectedFlow.stats)).map((key) => {
                       const clipped = selectedFlow.clipped_features.includes(key);
                       const val = selectedFlow.stats[key];
                       return (
                         <div
                           key={key}
-                          className={`bg-slate-950 p-2 rounded border flex justify-between text-xs ${clipped ? "border-red-900/50" : "border-slate-800"}`}
+                          className={`bg-[rgb(var(--surface-inset))]/80 px-2.5 py-2 rounded-lg border flex justify-between gap-2 text-xs ${
+                            clipped ? "border-red-500/30 ring-1 ring-red-500/10" : "border-slate-700/40"
+                          }`}
                         >
-                          <span className="text-slate-400 font-mono truncate mr-1" title={key}>
+                          <span className="text-slate-500 font-mono truncate" title={key}>
                             {key}
                           </span>
-                          <span className="flex items-center gap-1">
+                          <span className="flex items-center gap-1 shrink-0">
                             {clipped && <AlertTriangle size={10} className="text-red-400" />}
-                            <span className="font-mono text-slate-200">{val?.toFixed?.(4) ?? val}</span>
+                            <span className="font-mono text-slate-200 tabular-nums">{val?.toFixed?.(4) ?? val}</span>
                           </span>
                         </div>
                       );
                     })}
                   </div>
-                </div>
+                </Panel>
               </div>
             </div>
           )}

@@ -67,6 +67,30 @@ export function fetchTriageAnalytics() {
   return getJson<TriageAnalytics>("/analytics/triage");
 }
 
+/** Ensure per-bucket coverage exists (older API builds omitted the field). */
+function enrichTimeseriesAnalytics(data: TimeseriesAnalytics): TimeseriesAnalytics {
+  return {
+    ...data,
+    buckets: data.buckets.map((b) => {
+      const nAccepted = b.n_accepted ?? 0;
+      let coverage = b.coverage;
+      if (coverage == null || Number.isNaN(coverage)) {
+        if (b.n_flows > 0 && nAccepted > 0) {
+          coverage = nAccepted / b.n_flows;
+        } else if (b.n_flows > 0) {
+          // Legacy API: approximate acceptance from triage (attack + benign are accepted)
+          coverage = (b.n_attack + b.n_benign) / b.n_flows;
+        } else {
+          coverage = 0;
+        }
+      }
+      return { ...b, n_accepted: nAccepted, coverage };
+    }),
+  };
+}
+
 export function fetchTimeseriesAnalytics(bucket = "auto") {
-  return getJson<TimeseriesAnalytics>(`/analytics/timeseries?bucket=${encodeURIComponent(bucket)}`);
+  return getJson<TimeseriesAnalytics>(
+    `/analytics/timeseries?bucket=${encodeURIComponent(bucket)}`
+  ).then(enrichTimeseriesAnalytics);
 }
