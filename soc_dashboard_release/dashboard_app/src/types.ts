@@ -14,6 +14,10 @@ export interface TriageAnalytics {
 export interface TimeseriesBucket {
   bucket_ts: number;
   n_flows: number;
+  /** Flows accepted by selective prediction (not abstained). */
+  n_accepted: number;
+  /** n_accepted / n_flows in this time bucket. */
+  coverage: number;
   mean_packets_rate: number;
   max_packets_rate: number;
   n_attack: number;

@@ -307,6 +307,9 @@ class Handler(BaseHTTPRequestHandler):
                     SELECT
                         (arrival_ts / ?) * ? AS bucket_ts,
                         COUNT(*) AS n_flows,
+                        SUM(CASE WHEN accepted = 1 THEN 1 ELSE 0 END) AS n_accepted,
+                        CAST(SUM(CASE WHEN accepted = 1 THEN 1 ELSE 0 END) AS REAL)
+                            / NULLIF(COUNT(*), 0) AS coverage,
                         AVG(packets_rate) AS mean_packets_rate,
                         MAX(packets_rate) AS max_packets_rate,
                         SUM(CASE WHEN triage = 'attack' THEN 1 ELSE 0 END) AS n_attack,
@@ -326,6 +329,12 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "bucket_ts": r["bucket_ts"],
                         "n_flows": r["n_flows"],
+                        "n_accepted": r["n_accepted"],
+                        "coverage": (
+                            float(r["coverage"])
+                            if r["coverage"] is not None
+                            else 0.0
+                        ),
                         "mean_packets_rate": r["mean_packets_rate"],
                         "max_packets_rate": r["max_packets_rate"],
                         "n_attack": r["n_attack"],
